@@ -1,10 +1,12 @@
 import React, { useState, useMemo } from 'react';
 import { NavLink } from 'react-router-dom';
 import Fuse from 'fuse.js';
+import ChatModal from './ChatModal';
 
 const Sidebar = ({ data, isOpen, onClose, expandedVolumes, onToggleVolume }) => {
     const [searchQuery, setSearchQuery] = useState('');
     const [expandedChapters, setExpandedChapters] = useState({});
+    const [chatModalOpen, setChatModalOpen] = useState(false);
 
     // Setup Fuse.js for search - flatten all sections
     const fuse = useMemo(() => {
@@ -155,7 +157,16 @@ const Sidebar = ({ data, isOpen, onClose, expandedVolumes, onToggleVolume }) => 
                 </div>
 
                 <div className="contact-section">
-                    <h4>Contact Me</h4>
+                    <h4>AI Assistant</h4>
+                    <button
+                        className="contact-button chat-button"
+                        onClick={() => setChatModalOpen(true)}
+                    >
+                        <span className="contact-icon">💬</span>
+                        Chat with AI
+                    </button>
+
+                    <h4 style={{ marginTop: '1rem' }}>Contact Me</h4>
                     <div className="contact-links">
                         <a href="https://linkedin.com/in/songhanwong" target="_blank" rel="noopener noreferrer" className="contact-button">
                             <span className="contact-icon">
@@ -172,6 +183,12 @@ const Sidebar = ({ data, isOpen, onClose, expandedVolumes, onToggleVolume }) => 
                     </div>
                 </div>
             </div>
+
+            <ChatModal
+                isOpen={chatModalOpen}
+                onClose={() => setChatModalOpen(false)}
+                guideData={data}
+            />
         </aside>
     );
 };
