@@ -6,6 +6,18 @@ const ContentReader = ({ data }) => {
     const { volId, chapId } = useParams();
     const topRef = useRef(null);
 
+    // Map of volumeId to original filename in /resources directory
+    const pdfMap = {
+        'vol1': 'WMO-8-vI-2024_en-Volume I –Measurement of Meteorological Variables.pdf',
+        'vol2': 'WMO-8-vII-2024_en-Volume II – Measurement of Cryospheric Variables.pdf',
+        'vol3': 'WMO-8-vIII-2024_en-Volume III – Observing Systems.pdf',
+        'vol4': 'WMO-8_IV_2021_en-Volume IV – Space‑based Observations.pdf',
+        'vol5': 'WMO-8_V-2023_en-Volume V – Quality Assurance and Management of Observing Systems.pdf'
+    };
+
+    const originalFilename = pdfMap[volId];
+    const downloadPath = originalFilename ? `/resources/${originalFilename}` : section.pdfPath;
+
     // Find the content - hierarchical structure
     const volume = data.find(v => v.volumeId === volId);
     let section = null;
@@ -46,13 +58,14 @@ const ContentReader = ({ data }) => {
                     <span className="version-badge">WMO-8 {volume.version}</span>
                     {section.pdfPath && (
                         <a
-                            href={section.pdfPath}
+                            href={downloadPath}
                             className="pdf-download-btn"
-                            download
+                            download={originalFilename || section.pdfPath.split('/').pop().split('#')[0]}
                             target="_blank"
                             rel="noopener noreferrer"
                         >
-                            📄 Download PDF
+                            <span className="pdf-icon">📄</span>
+                            <span className="pdf-text">Download PDF</span>
                         </a>
                     )}
                 </div>
@@ -64,6 +77,7 @@ const ContentReader = ({ data }) => {
             <AISummary
                 sectionTitle={`${section.sectionId} ${section.title}`}
                 sectionContent={section.contentHtml || ''}
+                cacheKey={`${volId}-${section.sectionId}`}
             />
 
             <hr className="section-divider" />

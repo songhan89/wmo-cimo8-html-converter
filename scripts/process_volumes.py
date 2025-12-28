@@ -144,154 +144,30 @@ def parse_toc(pdf, max_pages=30):
     return chapters
 
 
-def extract_page_content(page, page_num):
-    """Extract content from a single page with better layout preservation."""
-    # Use pdfplumber's extract_text with layout mode for better alignment
-    text = page.extract_text(layout=True, x_tolerance=3, y_tolerance=3)
-    
-    if not text:
-        return ""
-    
-    html_parts = []
-    lines = text.split('\n')
-    
-    for line in lines:
-        line_stripped = line.strip()
-        
-        # Skip empty lines, page numbers, and short headers
-        if not line_stripped:
-            continue
-        if re.match(r'^\s*\d+\s*$', line_stripped):
-            continue
-        if 'CHAPTER' in line_stripped and len(line_stripped) < 50:
-            continue
-        
-        # Detect headings by pattern (section numbers followed by title)
-        if re.match(r'^\d+(\.\d+)*\s+[A-Z]', line_stripped) and len(line_stripped) < 100:
-            level = line_stripped.split()[0].count('.') + 2
-            tag = f'h{min(level, 4)}'
-            html_parts.append(f'<{tag}>{html.escape(line_stripped)}</{tag}>')
-        else:
-            # For regular text, preserve some formatting
-            # Check if line looks like a list item
-            if re.match(r'^\s*[-•]\s+', line_stripped) or re.match(r'^\s*\(\w+\)\s+', line_stripped):
-                html_parts.append(f'<li>{html.escape(line_stripped[2:].strip())}</li>')
-            elif re.match(r'^\s*\d+\.\s+', line_stripped):
-                html_parts.append(f'<li>{html.escape(line_stripped.split(".", 1)[1].strip())}</li>')
-            else:
-                # Regular paragraph
-                if line_stripped:
-                    html_parts.append(f'<p>{html.escape(line_stripped)}</p>')
-    
-    return '\n'.join(html_parts)
-
-
-def format_line_with_styling(chars):
-    """Apply bold/italic formatting based on font names."""
-    result = []
-    current_text = []
-    current_bold = False
-    current_italic = False
-    
-    for char in chars:
-        text = char.get('text', '')
-        if not text:
-            continue
-            
-        fontname = char.get('fontname', '')
-        is_bold = any(p in fontname for p in ['Bold', 'bold', 'BOLD', '-B'])
-        is_italic = any(p in fontname for p in ['Italic', 'italic', 'ITALIC', '-I', 'Oblique'])
-        
-        if is_bold != current_bold or is_italic != current_italic:
-            if current_text:
-                formatted = ''.join(current_text)
-                if current_bold and current_italic:
-                    result.append(f'<strong><em>{html.escape(formatted)}</em></strong>')
-                elif current_bold:
-                    result.append(f'<strong>{html.escape(formatted)}</strong>')
-                elif current_italic:
-                    result.append(f'<em>{html.escape(formatted)}</em>')
-                else:
-                    result.append(html.escape(formatted))
-                current_text = []
-            current_bold = is_bold
-            current_italic = is_italic
-        
-        current_text.append(text)
-    
-    # Flush remaining
-    if current_text:
-        formatted = ''.join(current_text)
-        if current_bold and current_italic:
-            result.append(f'<strong><em>{html.escape(formatted)}</em></strong>')
-        elif current_bold:
-            result.append(f'<strong>{html.escape(formatted)}</strong>')
-        elif current_italic:
-            result.append(f'<em>{html.escape(formatted)}</em>')
-        else:
-            result.append(html.escape(formatted))
-    
-    return ''.join(result)
-
-
-
-def extract_section_content(pdf, start_page, end_page, vol_id, section_id, output_dir):
-    """Extract content for a section between start and end pages, including images."""
-    html_content = []
-    images = []
-    
-    # Find page offset
-    page_offset = find_content_start_offset(pdf)
-    
-    actual_start = start_page + page_offset - 1
-    actual_end = end_page + page_offset - 1 if end_page else actual_start + 5
-    
-    # Limit to reasonable range
-    actual_start = max(0, actual_start)
-    actual_end = min(len(pdf.pages), actual_end)
-    
-    for page_idx in range(actual_start, actual_end):
-        page = pdf.pages[page_idx]
-        rel_page = page_idx - actual_start + 1
-        
-        # Extract text content
-        page_html = extract_page_content(page, page_idx + 1)
-        
-        # Extract images from this page
-        page_images = extract_page_images(page, page_idx + 1, vol_id, section_id, output_dir)
-        
-        # Detect and extract equations
-        chars = page.chars or []
-        eq_regions = detect_equation_regions(chars)
-        eq_images = extract_equation_images(page, page_idx + 1, vol_id, section_id, output_dir, eq_regions)
-        
-        # Add content
-        html_content.append(page_html)
-        
-        # Add equation images inline
-        for eq in eq_images:
-            html_content.append(f'<figure class="equation-figure"><img src="{eq["path"]}" alt="Equation" class="equation-image" loading="lazy" /></figure>')
-            images.append(eq['path'])
-        
-        # Add figure images
-        for img in page_images:
-            html_content.append(f'<figure class="inline-figure"><img src="{img["path"]}" alt="Figure" loading="lazy" /><figcaption>Figure (Page {rel_page})</figcaption></figure>')
-            images.append(img['path'])
-    
-    return '\n'.join(html_content), images
-
-
 def extract_page_images(page, page_num, vol_id, section_id, output_dir):
     """Extract images from a PDF page."""
     images_info = []
-    img_dir = output_dir / vol_id / section_id
+    
+    # Use a generic bucket for the section if the section_id is not yet precise, 
+    # but for now we will just use the passed section_id.
+    # We replace dots with underscores for file safety
+    safe_section_id = section_id.replace('.', '_')
+    
+    img_dir = output_dir / vol_id / safe_section_id
     img_dir.mkdir(parents=True, exist_ok=True)
     
     try:
+        if not page.images:
+            return []
+            
         for img_idx, img in enumerate(page.images):
             x0, top, x1, bottom = img['x0'], img['top'], img['x1'], img['bottom']
             
             try:
+                # Only extract images of decent size
+                if (x1 - x0) < 50 or (bottom - top) < 50:
+                    continue
+
                 page_img = page.to_image(resolution=150)
                 scale = 150 / 72
                 crop_box = (
@@ -304,19 +180,19 @@ def extract_page_images(page, page_num, vol_id, section_id, output_dir):
                 pil_img = page_img.original
                 if crop_box[2] > crop_box[0] and crop_box[3] > crop_box[1]:
                     cropped_img = pil_img.crop(crop_box)
-                    if cropped_img.width > 50 and cropped_img.height > 50:
-                        img_filename = f"p{page_num:03d}_img{img_idx:03d}.png"
-                        img_path = img_dir / img_filename
-                        cropped_img.save(str(img_path), 'PNG')
-                        
-                        images_info.append({
-                            'filename': img_filename,
-                            'page': page_num,
-                            'top': top,
-                            'path': f"/assets/images/{vol_id}/{section_id}/{img_filename}"
-                        })
+                    
+                    img_filename = f"p{page_num:03d}_img{img_idx:03d}.png"
+                    img_path = img_dir / img_filename
+                    cropped_img.save(str(img_path), 'PNG')
+                    
+                    images_info.append({
+                        'filename': img_filename,
+                        'page': page_num,
+                        'top': top,
+                        'path': f"/assets/images/{vol_id}/{safe_section_id}/{img_filename}"
+                    })
             except Exception as e:
-                pass  # Skip failed images
+                pass
     except Exception as e:
         pass
     
@@ -365,7 +241,8 @@ def extract_equation_images(page, page_num, vol_id, section_id, output_dir, eq_r
     if not eq_regions:
         return eq_images
     
-    img_dir = output_dir / vol_id / section_id
+    safe_section_id = section_id.replace('.', '_')
+    img_dir = output_dir / vol_id / safe_section_id
     img_dir.mkdir(parents=True, exist_ok=True)
     
     try:
@@ -397,7 +274,7 @@ def extract_equation_images(page, page_num, vol_id, section_id, output_dir, eq_r
                     eq_images.append({
                         'filename': eq_filename,
                         'page': page_num,
-                        'path': f"/assets/images/{vol_id}/{section_id}/{eq_filename}"
+                        'path': f"/assets/images/{vol_id}/{safe_section_id}/{eq_filename}"
                     })
     except Exception as e:
         pass
@@ -406,14 +283,241 @@ def extract_equation_images(page, page_num, vol_id, section_id, output_dir, eq_r
 
 
 def find_content_start_offset(pdf):
-    """Find the page offset where actual content starts (after front matter)."""
-    for i in range(min(30, len(pdf.pages))):
+    """Find the PDF page index where actual content starts (after front matter/TOC).
+    
+    Returns the 0-indexed PDF page number where Chapter 1 content begins.
+    TOC pages contain 'CONTENTS' and many dotted lines - we skip those.
+    """
+    for i in range(min(50, len(pdf.pages))):
         page = pdf.pages[i]
         text = page.extract_text() or ""
-        # Look for "CHAPTER 1" or "1.1" to find where content starts
-        if re.search(r'\bCHAPTER\s+1\b', text) or re.search(r'^1\.1\s+', text, re.MULTILINE):
+        
+        # Skip TOC pages - they contain "CONTENTS" header or many dotted lines
+        if 'CONTENTS' in text.upper():
+            continue
+        if text.count('...') > 5 or text.count('. . .') > 5:
+            continue
+        
+        # Look for "CHAPTER 1." as a standalone heading (not in TOC format)
+        # In actual content, it appears as "CHAPTER 1. GENERAL" without dots after
+        if re.search(r'^CHAPTER\s+1\.\s+[A-Z]', text, re.MULTILINE):
             return i
-    return 20  # Default offset
+            
+        # Also check for "1.1" section heading as actual content
+        # In content: "1.1 OBSERVATION OF THE CRYOSPHERE" 
+        # In TOC: "1.1 Observation... 1" (has dots and page number)
+        if re.search(r'^1\.1\s+[A-Z]', text, re.MULTILINE) and '...' not in text:
+            return i
+    
+    return 10  # Default fallback
+
+
+def process_chapter_content(pdf, chapter_info, vol_id, output_dir, next_chap_page=None):
+    """
+    Process full chapter content by reading all pages and splitting based on section headers.
+    This fixes issues with pages containing multiple sections.
+    """
+    
+    # 1. Flatten all sections (including subgroups) to have a strict order list
+    all_sections = []
+    
+    def flatten_sections(sections_list):
+        for sec in sections_list:
+            all_sections.append(sec)
+            if 'subsections' in sec and sec['subsections']:
+                flatten_sections(sec['subsections'])
+    
+    flatten_sections(chapter_info['sections'])
+    
+    if not all_sections:
+        return {}
+    
+    # 2. Determine page range
+    # page_offset is the PDF page index (0-indexed) where document page 1 starts
+    # section['page'] is the document page number (1-indexed from content start)
+    # Formula: PDF page index = page_offset + document_page - 1
+    page_offset = find_content_start_offset(pdf)
+    start_page = page_offset + all_sections[0]['page'] - 1
+    
+    if next_chap_page:
+        end_page = page_offset + next_chap_page - 1
+    else:
+        # Heuristic: Read until end of PDF or reasonable limit
+        end_page = min(len(pdf.pages), start_page + 100)
+    
+    # Ensure valid range
+    start_page = max(0, start_page)
+    # If a section's page is somehow > end_page, extend end_page
+    last_sec_page = page_offset + all_sections[-1]['page'] - 1
+    end_page = max(end_page, last_sec_page + 2)
+    end_page = min(len(pdf.pages), end_page)
+    
+    print(f"    Extracting Chapter {chapter_info['num']} Pages {start_page+1} to {end_page} (offset={page_offset})")
+    
+    # 3. Initialize mapping and state
+    content_map = defaultdict(lambda: {'html': [], 'images': []})
+    
+    # We will track the *active* section ID.
+    # Start with the first section of the chapter.
+    current_section = all_sections[0]
+    current_section_idx = 0
+    
+    # 4. Process pages
+    for page_idx in range(start_page, end_page):
+        page = pdf.pages[page_idx]
+        page_num = page_idx + 1
+        
+        # A. Pre-extract images for this page
+        # Note: We associate images with the *currently active section* at the time of page processing.
+        # This is an approximation. If a section splits mid-page, images might be misattributed.
+        # But usually images are pertinent to the dominant text.
+        # We'll attach images at the end of the page loop.
+        
+        # B. Extract text and split lines
+        text = page.extract_text(layout=True, x_tolerance=3, y_tolerance=3)
+        if not text:
+            continue
+        
+        # Skip TOC/front matter pages that may have snuck in
+        if 'CONTENTS' in text.upper() and text.count('...') > 5:
+            continue
+            
+        lines = text.split('\n')
+        
+        # HTML lists state
+        in_ul = False
+        in_ol = False
+        
+        page_html_parts = []
+        
+        for line in lines:
+            line_stripped = line.strip()
+            if not line_stripped:
+                continue
+            
+            # Check for Page Number artifacts (digits only)
+            if re.match(r'^\s*\d+\s*$', line_stripped):
+                continue
+            
+            # Check for Section Header
+            # We look ahead at the next sections to see if we've reached one
+            # We check the next 5 sections to handle skipped subsections or mis-ordered toc
+            match_found = False
+            
+            for check_idx in range(current_section_idx + 1, min(len(all_sections), current_section_idx + 6)):
+                candidate = all_sections[check_idx]
+                candidate_id = candidate['id']
+                
+                # Check for strict ID start: "1.2.3 "
+                # Also allow "1.2.3." or "1.2.3" at exact start
+                # Fuzzy match title? 
+                
+                # Regex: Start with ID, followed by space or dot, then roughly the title
+                # We be lenient on the title matching
+                id_pattern = re.escape(candidate_id)
+                if re.match(rf'^\s*{id_pattern}\s+', line_stripped):
+                    # Found a new section!
+                    
+                    # 1. Close any open lists in previous section
+                    if in_ul:
+                        content_map[current_section['id']]['html'].append('</ul>')
+                        in_ul = False
+                    if in_ol:
+                        content_map[current_section['id']]['html'].append('</ol>')
+                        in_ol = False
+                        
+                    # 2. Switch section
+                    current_section = candidate
+                    current_section_idx = check_idx
+                    match_found = True
+                    
+                    # 3. Add header as H tag
+                    level = candidate['level']
+                    tag = f'h{min(level+1, 5)}' # h2 for level 1, h3 for level 2...
+                    content_map[current_section['id']]['html'].append(f'<{tag}>{html.escape(line_stripped)}</{tag}>')
+                    break
+            
+            if match_found:
+                continue
+            
+            # If line matches the CURRENT section header (e.g. at the very start of chapter), 
+            # we might want to discard it if we already added it, or format it.
+            # But usually we just format it.
+            
+            # Process normal line (lists, paragraphs)
+            # Check for list items
+            is_ul_item = bool(re.match(r'^\s*[-•*+]\s+', line_stripped))
+            is_ol_item = bool(re.match(r'^\s*(\d+\.|[a-z]\))\s+', line_stripped))
+            
+            html_line = ""
+            
+            if in_ul and not is_ul_item:
+                html_line += '</ul>'
+                in_ul = False
+            if in_ol and not is_ol_item:
+                html_line += '</ol>'
+                in_ol = False
+            
+            # Detect sub-headings (bold/styles) - hard without font info
+            # Detect other pattern headings
+            
+            if is_ul_item:
+                if not in_ul:
+                    html_line += '<ul>'
+                    in_ul = True
+                content = re.sub(r'^\s*[-•*+]\s+', '', line_stripped)
+                html_line += f'<li>{html.escape(content)}</li>'
+                
+            elif is_ol_item:
+                if not in_ol:
+                    html_line += '<ol>'
+                    in_ol = True
+                content = re.sub(r'^\s*(\d+\.|[a-z]\))\s+', '', line_stripped)
+                html_line += f'<li>{html.escape(content)}</li>'
+                
+            else:
+                # Regular paragraph
+                html_line += f'<p>{html.escape(line_stripped)}</p>'
+            
+            # Append to current section
+            content_map[current_section['id']]['html'].append(html_line)
+        
+        # End of page: close lists
+        if in_ul:
+            content_map[current_section['id']]['html'].append('</ul>')
+        if in_ol:
+            content_map[current_section['id']]['html'].append('</ol>')
+            
+        # Extract Images and Equations for this page
+        # Assign to the current_section (the one active at end of page)
+        # This is a heuristic.
+        current_sec_id = current_section['id']
+        
+        # Images
+        page_images = extract_page_images(page, page_idx+1, vol_id, current_sec_id, output_dir)
+        for img in page_images:
+            figure_html = f'<figure class="inline-figure"><img src="{img["path"]}" alt="Figure" loading="lazy" /><figcaption>Figure (Page {page_num})</figcaption></figure>'
+            content_map[current_sec_id]['html'].append(figure_html)
+            content_map[current_sec_id]['images'].append(img['path'])
+            
+        # Equations
+        chars = page.chars or []
+        eq_regions = detect_equation_regions(chars)
+        eq_images = extract_equation_images(page, page_idx+1, vol_id, current_sec_id, output_dir, eq_regions)
+        for eq in eq_images:
+            eq_html = f'<figure class="equation-figure"><img src="{eq["path"]}" alt="Equation" class="equation-image" loading="lazy" /></figure>'
+            content_map[current_sec_id]['html'].append(eq_html)
+            content_map[current_sec_id]['images'].append(eq['path'])
+
+    # Join HTML lists
+    final_map = {}
+    for sec_id, data in content_map.items():
+        final_map[sec_id] = {
+            'contentHtml': '\n'.join(data['html']),
+            'images': data['images']
+        }
+    
+    return final_map
 
 
 def process_volume(pdf_path):
@@ -444,49 +548,85 @@ def process_volume(pdf_path):
             chap_info = chapters[chap_num]
             print(f"  Processing Chapter {chap_num}: {chap_info['title']}")
             
-            sections_data = []
-            sections = chap_info['sections']
+            # Determine End Page for Chapter (Start of Next Chapter)
+            next_chap_page = None
+            if i + 1 < len(chapter_nums):
+                next_chap_num = chapter_nums[i+1]
+                next_chap = chapters[next_chap_num]
+                # First section of next chapter
+                if next_chap['sections']:
+                     next_chap_page = next_chap['sections'][0]['page']
             
-            for j, section in enumerate(sections):
-                # Calculate end page for this section
-                # Need to consider subsections when determining end page
-                if 'subsections' in section and section['subsections']:
-                    # End at last subsection's page + buffer
-                    last_subsec = section['subsections'][-1]
-                    # Find next section after all subsections
-                    if j + 1 < len(sections):
-                        end_page = sections[j + 1]['page']
-                    else:
-                        end_page = last_subsec['page'] + 5
-                else:
-                    # No subsections - end at next section or +5
-                    if j + 1 < len(sections):
-                        end_page = sections[j + 1]['page']
-                    else:
-                        end_page = section['page'] + 5
-                
-                # Extract content with images and equations
-                # This will include content from parent section AND all subsections
-                content_html, images = extract_section_content(
-                    pdf, 
-                    section['page'], 
-                    end_page, 
-                    vol_id, 
-                    section['id'].replace('.', '_'),
-                    IMAGES_OUTPUT_DIR
-                )
-                
-                section_data = {
-                    'id': section['id'].replace('.', '_'),
-                    'sectionId': section['id'],
-                    'title': section['title'],
-                    'page': section['page'],
-                    'level': section['level'],
-                    'pdfPath': f"{metadata['pdfPath']}#page={section['page']}",
-                    'contentHtml': content_html,
-                    'images': images
-                }
-                sections_data.append(section_data)
+            # Extract FULL CONTENT for the chapter with splitting
+            chapter_content_map = process_chapter_content(
+                pdf, 
+                chap_info, 
+                vol_id, 
+                IMAGES_OUTPUT_DIR,
+                next_chap_page
+            )
+            
+            sections_data = []
+            
+            def process_sections_recursive(sections_list):
+                results = []
+                for section in sections_list:
+                    sec_id = section['id']
+                    
+                    # Get extracted content or empty
+                    extracted = chapter_content_map.get(sec_id, {'contentHtml': '', 'images': []})
+                    
+                    section_data = {
+                        'id': sec_id.replace('.', '_'),
+                        'sectionId': sec_id,
+                        'title': section['title'],
+                        'page': section['page'],
+                        'level': section['level'],
+                        'pdfPath': f"{metadata['pdfPath']}#page={section['page']}",
+                        'contentHtml': extracted['contentHtml'],
+                        'images': extracted['images']
+                    }
+                    
+                    # Note: We flatten the structure for the JSON data array somewhat
+                    # but typically we keep the hierarchy in the main list
+                    # The original script put everything in `sections_data` list flat.
+                    results.append(section_data)
+                    
+                    # If this section has subsections, we should also look them up
+                    # Because `process_chapter_content` extracts them separately
+                    # But the main UI expects flat list for matching?
+                    # The `parse_toc` put subsections into `subsections` list.
+                    # The React App typically iterates `sections` array.
+                    # Does it handle nested sections?
+                    # Looking at Sidebar.jsx: it handles nested sections if present, OR it expects them in the main list.
+                    # The `parse_toc` logic: `chapters[chap_num]['sections'].append(...)`.
+                    # Level 2 sections are in main list.
+                    # Level 3 sections are in `subsections` of Level 2.
+                    
+                    # We need to make sure we include the Level 3 content!
+                    # If the content was split into Level 3 ID, we need to attach it to Level 2?
+                    # Or does the UI support Level 3?
+                    # Sidebar.jsx: `sections.map((section) => ...)`
+                    # It does NOT iterate subsections.
+                    # So if we have content for "1.2.1", we should append it to "1.2"?
+                    # OR we should just assume the UI only shows L1/L2, so "1.2.1" content should be merged into "1.2".
+                    
+                    # In `process_chapter_content`, we flatten EVERYTHING.
+                    # So we have separate content for 1.2 and 1.2.1.
+                    # Since the UI only links to 1.2, we should merge 1.2.1 content into 1.2.
+                    
+                    if 'subsections' in section and section['subsections']:
+                        for sub in section['subsections']:
+                            sub_extracted = chapter_content_map.get(sub['id'], {'contentHtml': '', 'images': []})
+                            # Append subsection content to parent
+                            if sub_extracted['contentHtml']:
+                                section_data['contentHtml'] += f"\n<h{min(sub['level']+1, 5)}>{sub['id']} {sub['title']}</h{min(sub['level']+1, 5)}>\n"
+                                section_data['contentHtml'] += sub_extracted['contentHtml']
+                                section_data['images'].extend(sub_extracted['images'])
+                    
+                return results
+
+            sections_data = process_sections_recursive(chap_info['sections'])
             
             chapters_data.append({
                 'chapterNum': chap_num,

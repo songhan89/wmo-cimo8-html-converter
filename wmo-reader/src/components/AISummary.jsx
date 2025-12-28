@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkMath from 'remark-math';
 import remarkGfm from 'remark-gfm';
@@ -10,19 +10,17 @@ const MODELS = [
     { id: 'models/gemma-3-27b-it', name: 'Gemma 3 27B' }
 ];
 
-const DEFAULT_PROMPT = `You are an expert in meteorological instrumentation and the WMO CIMO Guide 8. 
+const DEFAULT_PROMPT = `
 
-The content is not well layout. 
+The content is poorly formatted. 
 
-Please help to make the content nicely presented, keep the content unchanged but rewrite it in a better layout. For equation, please use MathJax to render it.
+Your task is to reformat the content to make it well formatted. Do not change the content.
+
+Keep the image layout unchanged and continue to reference it.
 
 Ignore things like literature references.
 
-At the top of the content, add a summary of the content.
-
-At the bottom of the content, add a list of key points.
-
-----
+-----
 
 The content is as followed:
 
@@ -34,14 +32,34 @@ The content is as followed:
 
 `;
 
-const AISummary = ({ sectionTitle, sectionContent }) => {
+const AISummary = ({ sectionTitle, sectionContent, cacheKey }) => {
     const [isOpen, setIsOpen] = useState(false);
     const [selectedModel, setSelectedModel] = useState(MODELS[0].id);
-    const [promptTemplate, setPromptTemplate] = useState(DEFAULT_PROMPT);
-    const [showPromptEditor, setShowPromptEditor] = useState(false);
     const [summary, setSummary] = useState('');
     const [loading, setLoading] = useState(false);
     const [error, setError] = useState('');
+
+    // Reset summary and check cache when content or model changes
+    useEffect(() => {
+        setLoading(false);
+        setError('');
+
+        // Check cache
+        if (cacheKey) {
+            const storageKey = `wmo_ai_summary_${cacheKey}_${selectedModel}`;
+            const cached = localStorage.getItem(storageKey);
+            if (cached) {
+                setSummary(cached);
+            } else {
+                setSummary('');
+            }
+        }
+    }, [sectionContent, sectionTitle, cacheKey, selectedModel]);
+
+    // Reset panel state only when section changes (navigation), not when model changes
+    useEffect(() => {
+        setIsOpen(false);
+    }, [sectionContent, sectionTitle]);
 
     const generateSummary = async () => {
         setLoading(true);
@@ -61,7 +79,7 @@ const AISummary = ({ sectionTitle, sectionContent }) => {
             .trim()
             .slice(0, 15000);
 
-        const prompt = promptTemplate
+        const prompt = DEFAULT_PROMPT
             .replace('{sectionTitle}', sectionTitle)
             .replace('{sectionContent}', cleanContent);
 
@@ -77,7 +95,7 @@ const AISummary = ({ sectionTitle, sectionContent }) => {
                             temperature: 0,
                             topP: 0.95,
                             topK: 40,
-                            maxOutputTokens: 8192,
+                            maxOutputTokens: 15000,
                         }
                     })
                 }
@@ -91,6 +109,11 @@ const AISummary = ({ sectionTitle, sectionContent }) => {
             const data = await response.json();
             const generatedText = data.candidates?.[0]?.content?.parts?.[0]?.text || 'No response generated';
             setSummary(generatedText);
+
+            // Save to cache
+            if (cacheKey) {
+                localStorage.setItem(`wmo_ai_summary_${cacheKey}_${selectedModel}`, generatedText);
+            }
         } catch (err) {
             setError(err.message || 'Failed to generate AI summary');
         } finally {
@@ -101,7 +124,7 @@ const AISummary = ({ sectionTitle, sectionContent }) => {
     return (
         <div className="ai-summary-container">
             <button className="ai-summary-toggle" onClick={() => setIsOpen(!isOpen)}>
-                🤖 AI Content Generation (for reformatting purpose)
+                🤖 Click to view reformatted content by AI
                 <span className="toggle-icon">{isOpen ? '▼' : '▶'}</span>
             </button>
 
@@ -120,26 +143,10 @@ const AISummary = ({ sectionTitle, sectionContent }) => {
                             ))}
                         </select>
 
-                        <button onClick={() => setShowPromptEditor(!showPromptEditor)} disabled={loading}>
-                            {showPromptEditor ? 'Hide Prompt' : 'Edit Prompt'}
-                        </button>
-
                         <button className="generate-btn" onClick={generateSummary} disabled={loading}>
                             {loading ? 'Generating...' : 'Generate Content'}
                         </button>
                     </div>
-
-                    {showPromptEditor && (
-                        <div className="prompt-editor" style={{ marginTop: '10px' }}>
-                            <textarea
-                                style={{ width: '100%', minHeight: '150px', padding: '8px' }}
-                                value={promptTemplate}
-                                onChange={(e) => setPromptTemplate(e.target.value)}
-                                disabled={loading}
-                            />
-                            <small>Use <code>{'{sectionTitle}'}</code> and <code>{'{sectionContent}'}</code> as placeholders.</small>
-                        </div>
-                    )}
 
                     {error && <div className="ai-error">⚠️ {error}</div>}
                     {loading && <div className="ai-loading"><span>Analyzing content with AI...</span></div>}
